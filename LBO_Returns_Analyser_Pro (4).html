@@ -1,0 +1,1072 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LBO Returns Analyser — Aarav Jain</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@300;400;500;600;700&family=IBM+Plex+Mono:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+<script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+:root{
+  --bg:#05080f;--bg1:#080d18;--bg2:#0b1220;--bg3:#0f1828;--bg4:#131e30;--bg5:#1c2d45;
+  --bd:#1e2e48;--bd2:#253858;
+  --t:#dce8f5;--t2:#8fa8c0;--t3:#4a6480;--t4:#2a3e58;
+  --ac:#4a90d9;--ac2:#6aabf0;--ac3:#a0ccff;
+  --go:#c9a84c;--go2:#e2c06a;
+  --gn:#1a9e60;--gn2:#22c97a;--gn3:#6ee7b0;
+  --rd:#b83232;--rd2:#e04444;--rd3:#ff9090;
+  --am:#c97a10;--am2:#f0a030;--am3:#ffd080;
+  --pu:#6030c0;--pu2:#8a58e8;--pu3:#c0a0ff;
+  --tl:#0e8a80;--tl2:#18b8aa;--tl3:#68e8d8;
+  --pk:#b03080;--pk2:#d858a8;
+}
+html,body{background:var(--bg);font-family:'IBM Plex Sans',sans-serif;color:var(--t);-webkit-font-smoothing:antialiased;min-height:100vh}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:3px;border-radius:2px;outline:none;cursor:pointer;border:none;display:block;margin:4px 0}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:13px;height:13px;border-radius:50%;background:var(--ac2);cursor:pointer;border:2px solid var(--bg);box-shadow:0 0 0 1px var(--ac)}
+input[type=range]::-moz-range-thumb{width:13px;height:13px;border-radius:50%;background:var(--ac2);cursor:pointer;border:2px solid var(--bg)}
+::-webkit-scrollbar{width:4px;height:4px}::-webkit-scrollbar-track{background:transparent}::-webkit-scrollbar-thumb{background:var(--bd2);border-radius:2px}
+select{background:var(--bg3);border:1px solid var(--bd2);color:var(--t);padding:4px 9px;border-radius:6px;font-family:'IBM Plex Sans',sans-serif;font-size:11px;cursor:pointer;outline:none}
+select option{background:var(--bg3)}
+button{font-family:'IBM Plex Sans',sans-serif;cursor:pointer}
+@keyframes fadeUp{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+.anim{animation:fadeUp .22s ease forwards}
+.mono{font-family:'IBM Plex Mono',monospace!important}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const {useState,useMemo,useCallback}=React;
+
+/* ── Currencies ── */
+const CURR={USD:{s:"$"},INR:{s:"₹"},EUR:{s:"€"},GBP:{s:"£"},SGD:{s:"S$"},AED:{s:"د.إ"}};
+
+function fmtM(v,cur,sc){
+  if(v==null||isNaN(v))return"—";
+  const s=(CURR[cur]||CURR.USD).s;const neg=v<0;const a=Math.abs(v);let o;
+  if(cur==="INR"){
+    const cr=sc==="B"?v/10:v/100;const ac=Math.abs(cr);
+    if(ac>=1000)o=`${s}${(ac/1000).toFixed(1)}K Cr`;
+    else if(ac>=100)o=`${s}${ac.toFixed(0)} Cr`;
+    else o=`${s}${ac.toFixed(1)} Cr`;
+  } else if(sc==="B"){
+    o=a>=1000?`${s}${(a/1000).toFixed(2)}T`:`${s}${(a/1000).toFixed(1)}B`;
+  } else {
+    o=a>=1000?`${s}${(a/1000).toFixed(1)}B`:`${s}${a.toFixed(0)}M`;
+  }
+  return neg?`(${o})`:o;
+}
+const P=v=>(v==null||isNaN(v))?"—":`${v.toFixed(1)}%`;
+const X=v=>(v==null||isNaN(v))?"—":`${v.toFixed(2)}x`;
+
+/* ── IRR Solver ── */
+function solveIRR(cfs){
+  let r=0.20;
+  for(let i=0;i<300;i++){
+    let npv=0,d=0;
+    cfs.forEach((c,t)=>{const disc=Math.pow(1+r,t);npv+=c/disc;d-=t*c/Math.pow(1+r,t+1);});
+    if(Math.abs(d)<1e-14)break;
+    const r2=r-npv/d;
+    if(Math.abs(r2-r)<1e-10){r=r2;break;}
+    r=Math.max(-0.9999,r2);
+  }
+  return r*100;
+}
+
+/* ── Breakeven solver ── */
+function beMul(p,target){
+  let lo=1,hi=30;
+  for(let i=0;i<80;i++){
+    const mid=(lo+hi)/2;
+    const r=computeLBO({...p,exitMultiple:mid});
+    if(!r){hi=mid;continue;}
+    if(r.grossMOIC>target)hi=mid;else lo=mid;
+    if(hi-lo<0.01)break;
+  }
+  return(lo+hi)/2;
+}
+
+/* ══════════════════════════════════
+   LBO ENGINE
+══════════════════════════════════ */
+function computeLBO(p){
+  const{ebitda,revenue,entryMultiple,exitMultiple,holdPeriod,
+    tlaDebtPct,tlbDebtPct,mezDebtPct,tlaRate,tlbRate,mezRate,tlaAmortPct,
+    ebitdaGrowthY1,ebitdaGrowthY2,ebitdaGrowthStd,marginExpansion,
+    maintCapexPct,nwcPct,daRate,ppaStepupPct,ppaAmortYrs,
+    taxRate,hurdleRate,mgmtOptionPct,gpCarryPct,coInvestPct,
+    financingFeePct,advisoryFeePct,exitFeePct,exitAdvisoryFeePct,
+    existingDebtRefinance,minCashPct,nwcPegAdj,mgmtRolloverPct,
+    revolverLimit,revolverRate,finFeeAmortYrs,growthCapexPct,
+    covenantMaxLev,covenantMinICR,
+    dividendRecapYr,dividendRecapPct,
+    mezPIKPct,circularity,scale,currency}=p;
+
+  const sc=scale==="B"?1000:1;
+  // Support both direct EBITDA input and revenue+margin
+  const entEBITDA=(ebitda||0)*sc;
+  const entRev=revenue>0?revenue*sc:entEBITDA*5; // fallback if no revenue
+  if(entEBITDA<=0)return null;
+
+  const entEV=entEBITDA*entryMultiple;
+  const existRefi=(existingDebtRefinance||0)*sc;
+  const minCash=entRev*(minCashPct/100);
+  const nwcAdj=(nwcPegAdj||0)*sc;
+  const tla0=entEV*(tlaDebtPct/100);
+  const tlb0=entEV*(tlbDebtPct/100);
+  const mez0=entEV*(mezDebtPct/100);
+  const totDebt0=tla0+tlb0+mez0;
+  const finFee=totDebt0*(financingFeePct/100);
+  const advFee=entEV*(advisoryFeePct/100);
+  const totUses=entEV+existRefi+minCash+nwcAdj+finFee+advFee;
+  const mgmtRoll=totUses*((mgmtRolloverPct||0)/100);
+  const totEq=totUses-totDebt0;
+  const coEq=totEq*(coInvestPct/100);
+  const mgmtEq=Math.min(mgmtRoll,totEq);
+  const sponEq=totEq-coEq-mgmtEq;
+  if(sponEq<=0)return null;
+
+  const ppaAnn=ppaAmortYrs>0?entEV*(ppaStepupPct/100)/ppaAmortYrs:0;
+  const finFeeAmAnn=finFeeAmortYrs>0?finFee/finFeeAmortYrs:0;
+  const tlaAmAnn=tla0*(tlaAmortPct/100);
+
+  let tla=tla0,tlb=tlb0,mez=mez0,mezPIKAcc=0,revolver=0;
+  let curEBITDA=entEBITDA,curRev=entRev;
+  let cumTS=0,cumMCx=0,cumPPA=0,totDiv=0;
+  const years=[];
+  const irrCFs=[-sponEq];
+
+  for(let y=1;y<=holdPeriod;y++){
+    const g=(y===1?ebitdaGrowthY1:y===2?ebitdaGrowthY2:ebitdaGrowthStd)/100;
+    curEBITDA=curEBITDA*(1+g);
+    curRev=curRev*(1+g*0.85);
+    const curMargin=entEBITDA>0?(entEBITDA*(1+g)/entRev)+marginExpansion/100/holdPeriod*y:0.20;
+
+    const da=curRev*(daRate/100);
+    const ppaY=y<=ppaAmortYrs?ppaAnn:0;
+    cumPPA+=ppaY;
+    const ebit=curEBITDA-da-ppaY;
+
+    const avgTLA=circularity?tla*0.92:tla;
+    const avgTLB=circularity?tlb*0.97:tlb;
+    const avgMez=circularity?mez*0.99:mez;
+    const avgRevB=circularity?revolver*0.95:revolver;
+    const iT=avgTLA*(tlaRate/100);
+    const iB=avgTLB*(tlbRate/100);
+    const iMC=avgMez*(mezRate*(1-mezPIKPct/100))/100;
+    const iMP=mez*(mezRate*(mezPIKPct/100))/100;
+    mezPIKAcc+=iMP;mez+=iMP;
+    const iRev=avgRevB*(revolverRate/100);
+    const totInt=iT+iB+iMC+iRev;
+    const finFeeAmY=y<=finFeeAmortYrs?finFeeAmAnn:0;
+    const taxes=Math.max(0,(ebit-totInt-finFeeAmY)*(taxRate/100));
+    const ts=(totInt+ppaY+finFeeAmY)*(taxRate/100);
+    cumTS+=ts;
+    const ni=curEBITDA-da-ppaY-totInt-taxes;
+    const mCx=curEBITDA*(maintCapexPct/100);
+    const gCx=curRev*(growthCapexPct/100);
+    cumMCx+=mCx;
+    const nwcAbs=curRev*(nwcPct/100);
+    const fcfePre=curEBITDA-totInt-taxes-mCx-gCx-nwcAbs;
+
+    let revDraw=0,revPay=0;
+    if(fcfePre<0){revDraw=Math.min(-fcfePre,(revolverLimit||25)*sc-revolver);revolver+=Math.max(0,revDraw);}
+    const fcfe=fcfePre+Math.max(0,revDraw);
+    if(fcfe>0&&revolver>0){revPay=Math.min(fcfe,revolver);revolver=Math.max(0,revolver-revPay);}
+    const cashAR=Math.max(0,fcfe-revPay);
+    const mandT=Math.min(tlaAmAnn,tla);
+    tla=Math.max(0,tla-mandT);
+    let divR=0;
+    if(y===dividendRecapYr&&dividendRecapYr>0){
+      const eqNow=Math.max(0,(curEBITDA*exitMultiple)-(tla+tlb+mez+revolver));
+      divR=eqNow*(dividendRecapPct/100);totDiv+=divR;
+    }
+    irrCFs.push(divR);
+    let sw=Math.max(0,cashAR-mandT-divR);
+    const tlaSw=Math.min(sw,tla);tla=Math.max(0,tla-tlaSw);sw-=tlaSw;
+    const tlbSw=Math.min(sw,tlb);tlb=Math.max(0,tlb-tlbSw);
+    const endD=tla+tlb+mez+revolver;
+    const lev=curEBITDA>0?endD/curEBITDA:999;
+    const icr=totInt>0?curEBITDA/totInt:999;
+    const dscr=totInt>0?(curEBITDA-mCx)/totInt:999;
+    const covL=covenantMaxLev>0&&lev>covenantMaxLev;
+    const covI=covenantMinICR>0&&icr<covenantMinICR&&icr<999;
+    years.push({y,curEBITDA,curRev,da,ppaY,ebit,iT,iB,iMC,iMP,iRev,totInt,taxes,ts,ni,
+      mCx,gCx,nwcAbs,fcfePre,revDraw,revPay,fcfe,mandT,tlaSw,tlbSw,divR,
+      tla,tlb,mez,revolver,endD,lev,icr,dscr,covL,covI,cov:covL||covI});
+  }
+
+  const exEBITDA=years[years.length-1].curEBITDA;
+  const exEV=exEBITDA*exitMultiple;
+  const exFee=exEV*(exitFeePct/100);
+  const exAdv=exEV*(exitAdvisoryFeePct/100);
+  const exDebt=years[years.length-1].endD;
+  const exEq=Math.max(0,exEV-exFee-exAdv-exDebt);
+  const mgmtDil=exEq*(mgmtOptionPct/100);
+  const sponCoEx=exEq-mgmtDil;
+  const coExExit=sponCoEx*(totEq>0?coEq/totEq:0);
+  const sponGross=sponCoEx-coExExit;
+  if(sponGross<=0)return null;
+  const gpCarry=Math.max(0,sponGross-sponEq)*(gpCarryPct/100);
+  const sponNet=sponGross-gpCarry;
+
+  const grossMOIC=sponEq>0?sponGross/sponEq:0;
+  const netMOIC=sponEq>0?sponNet/sponEq:0;
+  const cfBase=[...irrCFs];cfBase[cfBase.length-1]+=sponGross;
+  const grossIRR=solveIRR(cfBase);
+  const cfNet=[...irrCFs];cfNet[cfNet.length-1]+=sponNet;
+  const netIRR=solveIRR(cfNet);
+  const dpi=sponEq>0?totDiv/sponEq:0;
+  const tvpi=sponEq>0?(sponGross+totDiv)/sponEq:0;
+
+  const egVal=(exEBITDA-entEBITDA)*exitMultiple;
+  const meVal=(exitMultiple-entryMultiple)*entEBITDA;
+  const dpVal=totDebt0-exDebt;
+  const tsVal=cumTS;
+  const fric=-(finFee+advFee+exFee+exAdv);
+  const entLev=entEBITDA>0?totDebt0/entEBITDA:0;
+  const exLev=exEBITDA>0?exDebt/exEBITDA:0;
+  const entICR=years[0]?entEBITDA/years[0].totInt:999;
+  const covBreaches=years.filter(y=>y.cov).map(y=>y.y);
+  const vsHurdle=grossIRR-(hurdleRate||20);
+
+  return{entEBITDA,entRev,entEV,existRefi,minCash,nwcAdj,
+    tla0,tlb0,mez0,totDebt0,finFee,advFee,totUses,
+    totEq,coEq,mgmtEq,sponEq,
+    exEBITDA,exEV,exFee,exAdv,exDebt,exEq,
+    mgmtDil,coExExit,sponGross,gpCarry,sponNet,
+    grossMOIC,netMOIC,grossIRR,netIRR,dpi,tvpi,
+    years,egVal,meVal,dpVal,tsVal,fric,totDiv,
+    cumTS,cumMCx,cumPPA,mezPIKAcc,
+    entLev,exLev,entICR,
+    covBreaches,anyCov:covBreaches.length>0,
+    vsHurdle};
+}
+
+/* ── Sensitivity grid ── */
+function sensGrid(p,rk,ck,rv,cv,met){
+  return rv.map(r=>cv.map(c=>{
+    const res=computeLBO({...p,[rk]:r,[ck]:c});
+    if(!res)return null;
+    return met==="moic"?res.grossMOIC:res.grossIRR;
+  }));
+}
+
+/* ── Colours ── */
+function irrCl(v){
+  if(v==null)return{bg:"#060a12",tc:"#1a2840"};
+  if(v>=35)return{bg:"#012010",tc:"#22e87a"};
+  if(v>=28)return{bg:"#022814",tc:"#3dd68c"};
+  if(v>=22)return{bg:"#053210",tc:"#6ee7b0"};
+  if(v>=18)return{bg:"#192808",tc:"#a3e635"};
+  if(v>=14)return{bg:"#281c04",tc:"#fbbf24"};
+  if(v>=10)return{bg:"#2c1008",tc:"#fb923c"};
+  if(v>=5) return{bg:"#280808",tc:"#fca5a5"};
+  return       {bg:"#1e0404",tc:"#ef4444"};
+}
+function moicCl(v){
+  if(v==null)return{bg:"#060a12",tc:"#1a2840"};
+  if(v>=4)  return{bg:"#012010",tc:"#22e87a"};
+  if(v>=3)  return{bg:"#053210",tc:"#6ee7b0"};
+  if(v>=2.5)return{bg:"#192808",tc:"#a3e635"};
+  if(v>=2)  return{bg:"#281c04",tc:"#fbbf24"};
+  if(v>=1.5)return{bg:"#2c1008",tc:"#fb923c"};
+  return       {bg:"#1e0404",tc:"#ef4444"};
+}
+function bdg(irr,hurdle){
+  const diff=irr-hurdle;
+  if(irr>=30&&diff>=10)return{c:"#22e87a",l:"Exceptional"};
+  if(irr>=23&&diff>=3) return{c:"#6ee7b0",l:"Strong"};
+  if(irr>=18&&diff>=0) return{c:"#a3e635",l:"Meets Hurdle"};
+  if(irr>=13)          return{c:"#fbbf24",l:"Below Hurdle"};
+  return                    {c:"#ef4444",l:"Avoid"};
+}
+
+/* ══════════════════════════════════
+   UI PRIMITIVES
+══════════════════════════════════ */
+function Sld({label,val,set,min,max,step,fmt,hint}){
+  const p=Math.min(100,Math.max(0,(val-min)/(max-min)*100));
+  return(
+    <div style={{marginBottom:14}}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:4}}>
+        <span style={{fontSize:11,color:"var(--t2)",fontWeight:500,lineHeight:1.2,paddingRight:8}}>{label}</span>
+        <span style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:12,fontWeight:700,color:"var(--ac2)",background:"var(--bg3)",padding:"2px 9px",borderRadius:5,border:"1px solid var(--bd2)",minWidth:60,textAlign:"center",flexShrink:0,display:"inline-block"}}>{fmt?fmt(val):val}</span>
+      </div>
+      <input type="range" min={min} max={max} step={step} value={val} onChange={e=>set(parseFloat(e.target.value))}
+        style={{background:`linear-gradient(to right,var(--ac) 0%,var(--ac) ${p}%,var(--bg4) ${p}%,var(--bg4) 100%)`}} />
+      <div style={{display:"flex",justifyContent:"space-between",fontFamily:"'IBM Plex Mono',monospace",fontSize:8.5,color:"var(--t4)",marginTop:2}}>
+        <span>{fmt?fmt(min):min}</span><span>{fmt?fmt(max):max}</span>
+      </div>
+      {hint&&<div style={{fontSize:9,color:"var(--t4)",marginTop:2,lineHeight:1.4}}>{hint}</div>}
+    </div>
+  );
+}
+
+function Tog({opts,val,set}){
+  return(
+    <div style={{display:"flex",background:"var(--bg3)",borderRadius:6,border:"1px solid var(--bd)",overflow:"hidden",flexShrink:0}}>
+      {opts.map(o=><button key={o.v} onClick={()=>set(o.v)} style={{padding:"4px 12px",fontSize:11,fontWeight:val===o.v?700:400,color:val===o.v?"var(--ac2)":"var(--t3)",background:val===o.v?"var(--bg5)":"transparent",border:"none",transition:"all .15s",whiteSpace:"nowrap"}}>{o.l}</button>)}
+    </div>
+  );
+}
+
+function Sec({title,color,children,open:def}){
+  const [o,setO]=useState(def!==false);
+  return(
+    <div style={{marginBottom:0}}>
+      <button onClick={()=>setO(!o)} style={{width:"100%",display:"flex",justifyContent:"space-between",alignItems:"center",background:"transparent",border:"none",padding:"10px 0 8px",cursor:"pointer"}}>
+        <span style={{fontSize:11,fontWeight:700,color:color||"var(--t3)",textTransform:"uppercase",letterSpacing:".08em"}}>{title}</span>
+        <span style={{fontSize:10,color:"var(--t4)",transform:o?"rotate(180deg)":"none",transition:"transform .2s"}}>▾</span>
+      </button>
+      {o&&<div style={{paddingBottom:6}}>{children}</div>}
+      <div style={{height:1,background:"var(--bd)",marginBottom:4}} />
+    </div>
+  );
+}
+
+function Panel({children,top,style}){
+  return <div style={{background:"var(--bg1)",border:"1px solid var(--bd)",borderTop:`2px solid ${top||"var(--bd2)"}`,borderRadius:10,padding:"15px 17px",...style}}>{children}</div>;
+}
+function PH({label,right}){
+  return(
+    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12,paddingBottom:9,borderBottom:"1px solid var(--bd)"}}>
+      <span style={{fontSize:9.5,fontWeight:700,color:"var(--ac)",textTransform:"uppercase",letterSpacing:".12em"}}>{label}</span>
+      {right&&<div>{right}</div>}
+    </div>
+  );
+}
+function KPI({label,val,sub,c}){
+  return(
+    <div style={{background:"var(--bg2)",border:"1px solid var(--bd)",borderRadius:10,padding:"12px 14px",flex:"1 1 0",minWidth:0,borderTop:`2px solid ${c||"var(--bd2)"}`}}>
+      <div style={{fontSize:9,color:"var(--t3)",textTransform:"uppercase",letterSpacing:".09em",fontWeight:600,marginBottom:4,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{label}</div>
+      <div style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:20,fontWeight:800,color:c||"var(--t)",lineHeight:1.15,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{val}</div>
+      {sub&&<div style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:9,color:"var(--t4)",marginTop:3,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{sub}</div>}
+    </div>
+  );
+}
+function Bar({label,val,maxV,color,amt,neg,lw}){
+  const p=maxV>0?Math.min(Math.abs(val||0)/maxV*100,100):0;
+  return(
+    <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:5}}>
+      <div style={{width:lw||110,fontSize:10.5,color:"var(--t2)",textAlign:"right",flexShrink:0}}>{label}</div>
+      <div style={{flex:1,height:16,background:"var(--bg4)",borderRadius:3,overflow:"hidden",minWidth:0}}>
+        <div style={{width:`${p}%`,height:"100%",background:color,borderRadius:3,transition:"width .4s"}} />
+      </div>
+      <div style={{fontFamily:"'IBM Plex Mono',monospace",width:90,fontSize:10.5,color:neg?"var(--rd3)":"var(--t)",textAlign:"right",flexShrink:0,fontWeight:600}}>{amt}</div>
+    </div>
+  );
+}
+function Chip({label,val,c}){
+  return(
+    <div style={{background:"var(--bg3)",borderRadius:6,padding:"7px 10px",flex:1,minWidth:80}}>
+      <div style={{fontSize:8.5,color:"var(--t4)",textTransform:"uppercase",letterSpacing:".07em",marginBottom:3,fontWeight:600}}>{label}</div>
+      <div style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:13,fontWeight:700,color:c||"var(--t2)"}}>{val}</div>
+    </div>
+  );
+}
+function Sep(){return <div style={{height:1,background:"var(--bd)",margin:"10px 0"}} />;}
+function TH({ch,first}){return <th style={{padding:"5px 9px",fontSize:8.5,color:"var(--t3)",fontWeight:700,textTransform:"uppercase",letterSpacing:".05em",borderBottom:"1px solid var(--bd)",background:"var(--bg2)",textAlign:first?"left":"right",whiteSpace:"nowrap"}}>{ch}</th>;}
+function TD({ch,c,b,first,red}){return <td style={{padding:"5px 9px",fontFamily:"'IBM Plex Mono',monospace",fontSize:10.5,color:c||"var(--t2)",fontWeight:b?700:400,borderBottom:"1px solid var(--bg3)",textAlign:first?"left":"right",whiteSpace:"nowrap",background:red?"#2a040428":"transparent"}}>{ch}</td>;}
+
+function HMap({grid,rows,cols,metric,baseR,baseC}){
+  const cf=metric==="moic"?moicCl:irrCl;
+  const fc=v=>v!=null?(metric==="moic"?X(v):P(v)):"—";
+  return(
+    <div style={{overflowX:"auto"}}>
+      <table style={{borderCollapse:"separate",borderSpacing:2,fontFamily:"'IBM Plex Mono',monospace"}}>
+        <thead><tr>
+          <th style={{padding:"4px 8px",fontSize:8.5,color:"var(--t4)",background:"transparent",fontWeight:500,textAlign:"center"}}>↓ \ →</th>
+          {cols.map((c,j)=><th key={j} style={{padding:"4px 7px",fontSize:10,textAlign:"center",fontWeight:j===baseC?700:400,color:j===baseC?"var(--ac2)":"var(--t3)",background:"transparent",whiteSpace:"nowrap"}}>{typeof c==="number"&&c<5?X(c):`${c}%`}</th>)}
+        </tr></thead>
+        <tbody>{grid.map((row,i)=>(
+          <tr key={i}>
+            <td style={{padding:"4px 8px",fontFamily:"'IBM Plex Mono',monospace",fontSize:10,textAlign:"center",fontWeight:i===baseR?700:400,color:i===baseR?"var(--ac2)":"var(--t3)",whiteSpace:"nowrap"}}>{typeof rows[i]==="number"&&rows[i]<5?X(rows[i]):`${rows[i]}%`}</td>
+            {row.map((cell,j)=>{
+              const cl=cf(cell);const isB=i===baseR&&j===baseC;
+              return <td key={j} style={{padding:"7px 7px",textAlign:"center",fontFamily:"'IBM Plex Mono',monospace",fontSize:11,fontWeight:isB?800:500,color:cl.tc,background:cl.bg,borderRadius:4,border:isB?"2px solid var(--ac2)":"1px solid transparent",whiteSpace:"nowrap",minWidth:54}}>{fc(cell)}</td>;
+            })}
+          </tr>
+        ))}</tbody>
+      </table>
+    </div>
+  );
+}
+
+/* Hurdle indicator bar */
+function HurdleBar({irr,hurdle}){
+  if(irr==null)return null;
+  const diff=irr-hurdle;
+  const c=diff>=5?"var(--gn2)":diff>=0?"var(--am2)":"var(--rd3)";
+  return(
+    <div style={{background:"var(--bg3)",borderRadius:7,padding:"10px 14px",border:`1px solid ${c}33`}}>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:7}}>
+        <span style={{fontSize:10,color:"var(--t3)",fontWeight:600}}>Gross IRR vs Hurdle ({hurdle}%)</span>
+        <span style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:12,fontWeight:700,color:c}}>{diff>=0?"+":""}{diff.toFixed(1)}pp</span>
+      </div>
+      <div style={{height:8,background:"var(--bg4)",borderRadius:4,overflow:"visible",position:"relative"}}>
+        <div style={{width:`${Math.min(irr/40*100,100)}%`,height:"100%",background:c,borderRadius:4,transition:"width .5s",opacity:.8}} />
+        {/* hurdle marker */}
+        <div style={{position:"absolute",top:-3,bottom:-3,left:`${Math.min(hurdle/40*100,100)}%`,width:2,background:"var(--t3)",borderRadius:1}} />
+      </div>
+      <div style={{display:"flex",justifyContent:"space-between",marginTop:5}}>
+        <span style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:9,color:c,fontWeight:700}}>IRR: {P(irr)}</span>
+        <span style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:9,color:"var(--t4)"}}>Hurdle: {P(hurdle)}</span>
+      </div>
+    </div>
+  );
+}
+
+/* Disclaimer modal */
+function DiscModal({close,gpCarryPct,hurdleRate}){
+  return(
+    <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,.82)",zIndex:999,display:"flex",alignItems:"center",justifyContent:"center",padding:20}}>
+      <div style={{background:"var(--bg2)",border:"1px solid var(--bd2)",borderRadius:12,maxWidth:620,width:"100%",padding:"22px 24px",position:"relative",maxHeight:"82vh",overflowY:"auto"}}>
+        <button onClick={close} style={{position:"absolute",top:12,right:14,background:"none",border:"none",color:"var(--t3)",fontSize:17,lineHeight:1}}>✕</button>
+        <div style={{fontSize:10,fontWeight:700,color:"var(--am2)",textTransform:"uppercase",letterSpacing:".12em",marginBottom:12}}>⚠ IRR & Model Disclaimer</div>
+        <div style={{fontSize:11.5,color:"var(--t2)",lineHeight:1.8,display:"flex",flexDirection:"column",gap:10}}>
+          <p><strong style={{color:"var(--t)"}}>Gross vs Net IRR:</strong> Gross IRR is before the {gpCarryPct}% GP carry. Net IRR is what LPs actually receive. Typical spread is 300–500bps.</p>
+          <p><strong style={{color:"var(--t)"}}>Hurdle rate ({hurdleRate}%):</strong> This is your minimum acceptable gross IRR. The model flags whether the deal clears it and by how much. Institutional LBO funds typically set hurdles at 20–25% gross.</p>
+          <p><strong style={{color:"var(--t)"}}>IRR limitations:</strong> Assumes reinvestment at the same rate. Can be inflated by early dividend recaps. Always triangulate with MOIC and TVPI.</p>
+          <p><strong style={{color:"var(--t)"}}>CFDF basis:</strong> All deals struck Cash-Free, Debt-Free. Existing debt refinanced at close; minimum cash and NWC peg funded through equity check.</p>
+          <p style={{color:"var(--rd3)",fontWeight:600}}>For illustrative and educational purposes only. Not investment advice. Always conduct full due diligence.</p>
+        </div>
+        <div style={{marginTop:14,paddingTop:10,borderTop:"1px solid var(--bd)",fontSize:9,color:"var(--t4)"}}>Built by Aarav Jain · Institutional LBO Returns Analyser v3.1</div>
+      </div>
+    </div>
+  );
+}
+
+/* ══════════════════════════════════
+   MAIN APP
+══════════════════════════════════ */
+function App(){
+  /* display */
+  const [currency,setCurrency]=useState("USD");
+  const [scale,setScale]=useState("M");
+  const [tab,setTab]=useState("overview");
+  const [sensM,setSensM]=useState("irr");
+  const [showDisc,setShowDisc]=useState(false);
+  const [showAdv,setShowAdv]=useState(false);
+
+  /* ── Core inputs (always visible) ── */
+  const [ebitda,setEBITDA]=useState(100);
+  const [revenue,setRevenue]=useState(500);
+  const [entryMultiple,setEnt]=useState(9.0);
+  const [exitMultiple,setEx]=useState(11.0);
+  const [holdPeriod,setHold]=useState(5);
+
+  /* debt */
+  const [tlaDebtPct,setTLA]=useState(25);
+  const [tlbDebtPct,setTLB]=useState(40);
+  const [mezDebtPct,setMEZ]=useState(0);
+  const [tlaRate,setTLAR]=useState(7.0);
+  const [tlbRate,setTLBR]=useState(9.5);
+  const [mezRate,setMezR]=useState(13.0);
+  const [tlaAmortPct,setTLAA]=useState(10);
+
+  /* operating */
+  const [ebitdaGrowthY1,setGY1]=useState(10);
+  const [ebitdaGrowthY2,setGY2]=useState(10);
+  const [ebitdaGrowthStd,setGStd]=useState(8);
+  const [maintCapexPct,setMCx]=useState(6);
+  const [nwcPct,setNWC]=useState(1.5);
+
+  /* structural */
+  const [taxRate,setTax]=useState(21);
+  const [hurdleRate,setHurdle]=useState(20);
+  const [mgmtOptionPct,setMgmtO]=useState(10);
+  const [gpCarryPct,setGPC]=useState(20);
+  const [financingFeePct,setFF]=useState(2.0);
+  const [exitFeePct,setEF]=useState(1.5);
+
+  /* ── Advanced inputs (hidden by default) ── */
+  const [marginExpansion,setME]=useState(0);
+  const [daRate,setDA]=useState(4.0);
+  const [ppaStepupPct,setPPA]=useState(0);
+  const [ppaAmortYrs,setPPAY]=useState(10);
+  const [growthCapexPct,setGCx]=useState(0);
+  const [coInvestPct,setCo]=useState(0);
+  const [advisoryFeePct,setAF]=useState(1.0);
+  const [exitAdvisoryFeePct,setEAF]=useState(0.5);
+  const [existingDebtRefinance,setEDR]=useState(0);
+  const [minCashPct,setMCP]=useState(2);
+  const [nwcPegAdj,setNWCPeg]=useState(0);
+  const [mgmtRolloverPct,setMRP]=useState(0);
+  const [revolverLimit,setRevL]=useState(25);
+  const [revolverRate,setRevR]=useState(6.5);
+  const [finFeeAmortYrs,setFFA]=useState(7);
+  const [covenantMaxLev,setCovL]=useState(6.5);
+  const [covenantMinICR,setCovI]=useState(2.0);
+  const [dividendRecapYr,setDivY]=useState(0);
+  const [dividendRecapPct,setDivP]=useState(30);
+  const [mezPIKPct,setMezPIK]=useState(0);
+  const [circularity,setCirc]=useState(true);
+
+  const fmtV=useCallback(v=>fmtM(v,currency,scale),[currency,scale]);
+  const curS=(CURR[currency]||CURR.USD).s;
+  const totDP=tlaDebtPct+tlbDebtPct+mezDebtPct;
+
+  const params={ebitda,revenue,entryMultiple,exitMultiple,holdPeriod,
+    tlaDebtPct,tlbDebtPct,mezDebtPct,tlaRate,tlbRate,mezRate,tlaAmortPct,
+    ebitdaGrowthY1,ebitdaGrowthY2,ebitdaGrowthStd,marginExpansion,
+    maintCapexPct,nwcPct,daRate,ppaStepupPct,ppaAmortYrs,growthCapexPct,
+    taxRate,hurdleRate,mgmtOptionPct,gpCarryPct,coInvestPct,
+    financingFeePct,advisoryFeePct,exitFeePct,exitAdvisoryFeePct,
+    existingDebtRefinance,minCashPct,nwcPegAdj,mgmtRolloverPct,
+    revolverLimit,revolverRate,finFeeAmortYrs,
+    covenantMaxLev,covenantMinICR,
+    dividendRecapYr,dividendRecapPct,
+    mezPIKPct,circularity,scale,currency};
+
+  const deps=Object.values(params);
+  const R=useMemo(()=>computeLBO(params),deps);
+
+  /* sensitivity */
+  const entR=[6,7,8,9,10,11,12,13];
+  const exR= [7,8,9,10,11,12,13,14];
+  const grR= [-5,0,5,8,12,15,20,25];
+  const hlR= [3,4,5,6,7,8];
+  const bER=entR.reduce((bi,v,i)=>Math.abs(v-entryMultiple)<Math.abs(entR[bi]-entryMultiple)?i:bi,0);
+  const bXR=exR.reduce((bi,v,i) =>Math.abs(v-exitMultiple)<Math.abs(exR[bi]-exitMultiple)?i:bi,0);
+  const bGR=grR.reduce((bi,v,i)=>Math.abs(v-ebitdaGrowthStd)<Math.abs(grR[bi]-ebitdaGrowthStd)?i:bi,0);
+  const bHR=hlR.reduce((bi,v,i)=>Math.abs(v-holdPeriod)<Math.abs(hlR[bi]-holdPeriod)?i:bi,0);
+  const sg1=useMemo(()=>sensGrid(params,"entryMultiple","exitMultiple",entR,exR,sensM),[...deps,sensM]);
+  const sg2=useMemo(()=>sensGrid(params,"ebitdaGrowthStd","holdPeriod",grR,hlR,sensM),[...deps,sensM]);
+  const be1=useMemo(()=>R?beMul(params,1.0):null,deps);
+  const be2=useMemo(()=>R?beMul(params,2.0):null,deps);
+
+  const bd=R?bdg(R.grossIRR,hurdleRate):null;
+  const TABS=["overview","cashflows","debt","sensitivity","bridge","stress"];
+  const TLN={overview:"Overview",cashflows:"P&L / FCFE",debt:"Debt Schedule",sensitivity:"Sensitivity",bridge:"Value Bridge",stress:"Stress & Covenant"};
+
+  return(
+    <div style={{minHeight:"100vh",background:"var(--bg)"}}>
+      {showDisc&&<DiscModal close={()=>setShowDisc(false)} gpCarryPct={gpCarryPct} hurdleRate={hurdleRate} />}
+
+      {/* HEADER */}
+      <div style={{background:"linear-gradient(180deg,var(--bg2) 0%,var(--bg) 100%)",borderBottom:"1px solid var(--bd)",padding:"12px 22px"}}>
+        <div style={{maxWidth:1440,margin:"0 auto",display:"flex",alignItems:"center",justifyContent:"space-between",flexWrap:"wrap",gap:10}}>
+          <div style={{display:"flex",alignItems:"center",gap:10}}>
+            <div style={{width:34,height:34,borderRadius:7,background:"linear-gradient(135deg,var(--ac),#1a5cc0)",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>
+              <span style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:9.5,fontWeight:800,color:"#fff",letterSpacing:"-.04em"}}>LBO</span>
+            </div>
+            <div>
+              <div style={{fontSize:15,fontWeight:700,color:"var(--t)",letterSpacing:"-.02em",lineHeight:1.15}}>Institutional LBO Returns Analyser</div>
+              <div style={{fontSize:9,color:"var(--t3)",marginTop:1}}>3-Statement · Multi-Tranche · CFDF · PPA · Covenants · GP Carry · Value Bridge</div>
+            </div>
+          </div>
+          <div style={{display:"flex",alignItems:"center",gap:7,flexWrap:"wrap"}}>
+            {R&&R.anyCov&&<div style={{background:"#2a040440",padding:"4px 9px",borderRadius:6,border:"1px solid var(--rd2)55"}}><span style={{fontSize:9,color:"var(--rd3)",fontWeight:700}}>⚠ COVENANT BREACH Yr {R.covBreaches.join(", ")}</span></div>}
+            <select value={currency} onChange={e=>setCurrency(e.target.value)}>
+              {Object.keys(CURR).map(c=><option key={c} value={c}>{(CURR[c]).s} {c}</option>)}
+            </select>
+            <Tog opts={[{l:"$M",v:"M"},{l:"$B",v:"B"}]} val={scale} set={setScale} />
+            <button onClick={()=>setShowDisc(true)} style={{background:"#c97a1018",border:"1px solid #c97a1040",borderRadius:6,padding:"4px 10px",fontSize:10,color:"var(--am2)",fontWeight:600}}>ⓘ Disclaimer</button>
+          </div>
+        </div>
+      </div>
+
+      {/* BODY */}
+      <div style={{maxWidth:1440,margin:"0 auto",padding:"15px 22px 60px",display:"grid",gridTemplateColumns:"300px 1fr",gap:18,alignItems:"start"}}>
+
+        {/* LEFT PANEL */}
+        <div style={{position:"sticky",top:10,display:"flex",flexDirection:"column",background:"var(--bg1)",border:"1px solid var(--bd)",borderRadius:12,padding:"16px",maxHeight:"calc(100vh - 68px)",overflowY:"auto"}}>
+          <div style={{fontSize:10,fontWeight:700,color:"var(--t4)",textTransform:"uppercase",letterSpacing:".1em",marginBottom:14,paddingBottom:8,borderBottom:"1px solid var(--bd)"}}>Deal Assumptions</div>
+
+          <Sec title="Core Deal" color="var(--go2)" open>
+            <Sld label={`LTM EBITDA (${curS}M)`} val={ebitda} set={setEBITDA} min={10} max={2000} step={10} fmt={v=>`${curS}${v}M`} />
+            <Sld label={`Revenue (${curS}M)`} val={revenue} set={setRevenue} min={50} max={10000} step={50} fmt={v=>`${curS}${v}M`}
+              hint={`Implied EBITDA margin: ${revenue>0?((ebitda/revenue)*100).toFixed(1):0}%`} />
+            <Sld label="Entry EV / EBITDA" val={entryMultiple} set={setEnt} min={3} max={25} step={0.5} fmt={v=>`${v}x`} />
+            <Sld label="Exit EV / EBITDA"  val={exitMultiple}  set={setEx}  min={3} max={25} step={0.5} fmt={v=>`${v}x`} />
+            <Sld label="Hold Period"        val={holdPeriod}   set={v=>setHold(Math.round(v))} min={1} max={10} step={1} fmt={v=>`${v} yr${v!==1?"s":""}`} />
+          </Sec>
+
+          <Sec title="Debt Structure" color="var(--rd2)" open>
+            <Sld label="Term Loan A (% of EV)" val={tlaDebtPct} set={setTLA} min={0} max={60} step={5} fmt={v=>`${v}%`} hint={`${tlaAmortPct}% mandatory amort p.a. + cash sweep`} />
+            <Sld label="Term Loan B (% of EV)" val={tlbDebtPct} set={setTLB} min={0} max={60} step={5} fmt={v=>`${v}%`} hint="Bullet at exit; swept after TLA" />
+            {mezDebtPct>0&&<Sld label="Mezzanine (% of EV)" val={mezDebtPct} set={setMEZ} min={0} max={25} step={5} fmt={v=>`${v}%`} />}
+            <button onClick={()=>setMEZ(mezDebtPct>0?0:10)} style={{fontSize:9.5,color:"var(--tl2)",background:"transparent",border:"none",padding:"0 0 8px",textDecoration:"underline"}}>{mezDebtPct>0?"Remove Mezzanine":"+ Add Mezzanine"}</button>
+            <div style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:10,color:"var(--t3)",background:"var(--bg3)",padding:"4px 9px",borderRadius:5,marginBottom:10,display:"flex",justifyContent:"space-between"}}>
+              <span>Total Leverage</span>
+              <span style={{color:"var(--ac2)",fontWeight:700}}>{totDP}% of EV{R?` · ${fmtV(R.totDebt0)}`:""}</span>
+            </div>
+            <Sld label="TLA Interest Rate" val={tlaRate} set={setTLAR} min={3} max={18} step={0.25} fmt={v=>`${v}%`} />
+            <Sld label="TLB Interest Rate" val={tlbRate} set={setTLBR} min={4} max={20} step={0.25} fmt={v=>`${v}%`} />
+            {mezDebtPct>0&&<Sld label="Mezzanine Rate" val={mezRate} set={setMezR} min={8} max={25} step={0.25} fmt={v=>`${v}%`} />}
+          </Sec>
+
+          <Sec title="Operating Assumptions" color="var(--ac)" open>
+            <Sld label="EBITDA Growth (Y1–2)" val={ebitdaGrowthY1} set={v=>{setGY1(v);setGY2(v);}} min={-10} max={30} step={1} fmt={v=>`${v}%`} hint="Near-term growth (first 2 years)" />
+            <Sld label="EBITDA Growth (Y3+)" val={ebitdaGrowthStd} set={setGStd} min={-10} max={30} step={1} fmt={v=>`${v}%`} hint="Steady-state growth" />
+            <Sld label="Maintenance CapEx (% EBITDA)" val={maintCapexPct} set={setMCx} min={0} max={30} step={1} fmt={v=>`${v}%`} hint="Deducted from FCFE" />
+            <Sld label="NWC Change (% Revenue)" val={nwcPct} set={setNWC} min={-5} max={10} step={0.5} fmt={v=>`${v}%`} hint="Working capital cash absorption" />
+          </Sec>
+
+          <Sec title="Structural & Fees" color="var(--pu2)" open>
+            <Sld label="Corporate Tax Rate" val={taxRate} set={setTax} min={0} max={40} step={1} fmt={v=>`${v}%`} />
+            <Sld label="Hurdle Rate (Target IRR)" val={hurdleRate} set={setHurdle} min={10} max={35} step={1} fmt={v=>`${v}%`} hint="Minimum acceptable gross IRR" />
+            <Sld label="Mgmt Option Pool (dilution)" val={mgmtOptionPct} set={setMgmtO} min={0} max={20} step={1} fmt={v=>`${v}%`} hint="Dilutes sponsor at exit only" />
+            <Sld label="GP Carry %" val={gpCarryPct} set={setGPC} min={0} max={30} step={1} fmt={v=>`${v}%`} hint="Applied to profits above invested capital" />
+            <Sld label="Financing Fee (% of Debt)" val={financingFeePct} set={setFF} min={0} max={5} step={0.25} fmt={v=>`${v}%`} />
+            <Sld label="Exit Fee (% of Exit EV)" val={exitFeePct} set={setEF} min={0} max={5} step={0.25} fmt={v=>`${v}%`} />
+          </Sec>
+
+          {/* Advanced toggle */}
+          <button onClick={()=>setShowAdv(!showAdv)} style={{display:"flex",alignItems:"center",justifyContent:"space-between",background:"var(--bg3)",border:"1px solid var(--bd2)",borderRadius:7,padding:"8px 12px",marginTop:4,width:"100%",color:"var(--t3)",fontSize:10.5,fontWeight:600,letterSpacing:".05em",textTransform:"uppercase"}}>
+            <span>⚙ Advanced Variables</span>
+            <span style={{fontSize:10,transform:showAdv?"rotate(180deg)":"none",transition:"transform .2s"}}>▾</span>
+          </button>
+
+          {showAdv&&(
+            <div style={{marginTop:8,paddingTop:4}}>
+              <Sec title="Advanced: CFDF & Entry" color="var(--tl2)">
+                <Sld label={`Existing Debt to Refinance (${curS}M)`} val={existingDebtRefinance} set={setEDR} min={0} max={500} step={10} fmt={v=>`${curS}${v}M`} hint="Seller's debt repaid at close — CFDF" />
+                <Sld label="Min. Cash at Close (% Rev)" val={minCashPct} set={setMCP} min={0} max={5} step={0.5} fmt={v=>`${v}%`} hint="Operating cash left in business on Day 1" />
+                <Sld label={`NWC Peg Adj. (${curS}M)`} val={nwcPegAdj} set={setNWCPeg} min={-50} max={50} step={5} fmt={v=>`${v>=0?"+":""}${v}M`} hint="+ve = buyer pays extra; −ve = buyer receives credit" />
+                <Sld label="Mgmt Rollover (% Uses)" val={mgmtRolloverPct} set={setMRP} min={0} max={20} step={1} fmt={v=>`${v}%`} hint="Non-cash; reduces sponsor equity check" />
+              </Sec>
+              <Sec title="Advanced: Operations & PPA" color="var(--ac)">
+                <Sld label="TLA Amort (%/yr of original)" val={tlaAmortPct} set={setTLAA} min={0} max={25} step={1} fmt={v=>`${v}%`} />
+                <Sld label="D&A (% Revenue)" val={daRate} set={setDA} min={0} max={15} step={0.5} fmt={v=>`${v}%`} />
+                <Sld label="Asset Step-up / PPA (% EV)" val={ppaStepupPct} set={setPPA} min={0} max={40} step={1} fmt={v=>`${v}%`} hint="Creates incremental D&A → tax shield boost" />
+                {ppaStepupPct>0&&<Sld label="PPA Amort Period" val={ppaAmortYrs} set={setPPAY} min={1} max={20} step={1} fmt={v=>`${v}yr`} />}
+                <Sld label="Margin Expansion (total pp)" val={marginExpansion} set={setME} min={-10} max={15} step={0.5} fmt={v=>`${v}pp`} hint={`Exit EBITDA margin ≈ ${((ebitda/revenue)*100+marginExpansion).toFixed(1)}%`} />
+                <Sld label="Growth CapEx (% Revenue)" val={growthCapexPct} set={setGCx} min={0} max={10} step={0.5} fmt={v=>`${v}%`} />
+              </Sec>
+              <Sec title="Advanced: Structure & Debt" color="var(--pu2)">
+                <Sld label="Co-Investment (% Equity)" val={coInvestPct} set={setCo} min={0} max={40} step={5} fmt={v=>`${v}%`} hint="Pari passu LP co-invest" />
+                <Sld label="Advisory Fee (% EV)" val={advisoryFeePct} set={setAF} min={0} max={3} step={0.25} fmt={v=>`${v}%`} />
+                <Sld label="Exit Advisory (% Exit EV)" val={exitAdvisoryFeePct} set={setEAF} min={0} max={3} step={0.25} fmt={v=>`${v}%`} />
+                <Sld label="Fin. Fee Amort (Years)" val={finFeeAmortYrs} set={setFFA} min={0} max={10} step={1} fmt={v=>`${v}yr`} hint="Capitalised fees → amortised tax shield" />
+                {mezDebtPct>0&&<Sld label="Mez PIK %" val={mezPIKPct} set={setMezPIK} min={0} max={100} step={10} fmt={v=>`${v}%`} hint="% of mez interest paid-in-kind" />}
+              </Sec>
+              <Sec title="Advanced: Revolver & Covenants" color="var(--tl2)">
+                <Sld label={`Revolver Limit (${curS}M)`} val={revolverLimit} set={setRevL} min={0} max={200} step={5} fmt={v=>`${curS}${v}M`} hint="Auto-drawn if FCFE goes negative" />
+                <Sld label="Revolver Rate" val={revolverRate} set={setRevR} min={3} max={15} step={0.25} fmt={v=>`${v}%`} />
+                <Sld label="Covenant Max Lev." val={covenantMaxLev} set={setCovL} min={0} max={12} step={0.5} fmt={v=>`${v}x`} />
+                <Sld label="Covenant Min ICR" val={covenantMinICR} set={setCovI} min={0} max={6} step={0.25} fmt={v=>`${v}x`} />
+              </Sec>
+              <Sec title="Advanced: Dividend Recap" color="var(--go2)">
+                <Sld label="Recap Year (0 = none)" val={dividendRecapYr} set={v=>setDivY(Math.round(v))} min={0} max={holdPeriod} step={1} fmt={v=>v===0?"None":`Year ${v}`} />
+                {dividendRecapYr>0&&<Sld label="Recap % of Equity" val={dividendRecapPct} set={setDivP} min={5} max={80} step={5} fmt={v=>`${v}%`} hint="Interim CF to sponsor — inflates IRR vs MOIC" />}
+              </Sec>
+              <div style={{display:"flex",alignItems:"center",gap:8,padding:"8px 0"}}>
+                <span style={{fontSize:10,color:"var(--t3)",fontWeight:600}}>Circular Interest (avg balance)</span>
+                <button onClick={()=>setCirc(!circularity)} style={{width:22,height:13,borderRadius:7,background:circularity?"var(--gn)":"var(--bg4)",border:"none",position:"relative",transition:"background .2s",flexShrink:0}}>
+                  <div style={{width:9,height:9,borderRadius:5,background:"#fff",position:"absolute",top:2,left:circularity?11:2,transition:"left .2s"}} />
+                </button>
+                <span style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:9,color:"var(--t4)"}}>{circularity?"ON":"OFF"}</span>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* RIGHT PANEL */}
+        <div style={{display:"flex",flexDirection:"column",gap:13}}>
+
+          {/* KPI row */}
+          {R&&(
+            <div className="anim" style={{display:"grid",gridTemplateColumns:"repeat(6,1fr)",gap:8}}>
+              <KPI label="Gross IRR" val={P(R.grossIRR)} c={bd.c} sub={`${bd.l} · Hurdle ${hurdleRate}%`} />
+              <KPI label="Net IRR" val={P(R.netIRR)} c="var(--tl2)" sub={`After ${gpCarryPct}% carry`} />
+              <KPI label="MOIC" val={X(R.grossMOIC)} c="var(--ac2)" sub={`${fmtV(R.sponEq)} → ${fmtV(R.sponGross)}`} />
+              <KPI label="TVPI" val={X(R.tvpi)} c="var(--pu2)" sub={`DPI: ${R.dpi.toFixed(2)}x`} />
+              <KPI label="Entry EV" val={fmtV(R.entEV)} c="var(--t3)" sub={`${entryMultiple}x · ${fmtV(R.entEBITDA)}`} />
+              <KPI label="Exit EV" val={fmtV(R.exEV)} c="var(--go2)" sub={`${exitMultiple}x · ${fmtV(R.exEBITDA)}`} />
+            </div>
+          )}
+
+          {/* Hurdle rate bar + breakeven */}
+          {R&&(
+            <div className="anim" style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+              <HurdleBar irr={R.grossIRR} hurdle={hurdleRate} />
+              <div style={{background:"var(--bg2)",border:"1px solid var(--bd)",borderRadius:7,padding:"10px 14px"}}>
+                <div style={{fontSize:9.5,color:"var(--t3)",fontWeight:600,textTransform:"uppercase",letterSpacing:".07em",marginBottom:8}}>Breakeven Exit Multiple</div>
+                <div style={{display:"flex",gap:16,flexWrap:"wrap"}}>
+                  <div>
+                    <div style={{fontSize:8.5,color:"var(--t4)",marginBottom:2}}>1.0x MOIC (breakeven)</div>
+                    <div style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:16,fontWeight:700,color:be1!=null&&be1<entryMultiple?"var(--rd3)":"var(--am2)"}}>{be1!=null?X(be1):"—"}</div>
+                  </div>
+                  <div>
+                    <div style={{fontSize:8.5,color:"var(--t4)",marginBottom:2}}>2.0x MOIC (IC floor)</div>
+                    <div style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:16,fontWeight:700,color:be2!=null&&be2<exitMultiple?"var(--gn2)":"var(--rd3)"}}>{be2!=null?X(be2):"—"}</div>
+                  </div>
+                  <div>
+                    <div style={{fontSize:8.5,color:"var(--t4)",marginBottom:2}}>Contraction room to 2x</div>
+                    <div style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:16,fontWeight:700,color:be2!=null&&exitMultiple-be2>2?"var(--gn2)":be2!=null&&exitMultiple-be2>1?"var(--am2)":"var(--rd3)"}}>{be2!=null?`${(exitMultiple-be2).toFixed(1)}x`:"—"}</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Tabs */}
+          <div style={{display:"flex",borderBottom:"1px solid var(--bd)",gap:0}}>
+            {TABS.map(t=>(
+              <button key={t} onClick={()=>setTab(t)} style={{padding:"7px 14px",fontSize:10.5,fontWeight:tab===t?700:400,color:tab===t?"var(--ac2)":"var(--t3)",background:"transparent",border:"none",borderBottom:tab===t?"2px solid var(--ac)":"2px solid transparent",marginBottom:-1,transition:"all .15s",letterSpacing:".04em",whiteSpace:"nowrap"}}>{TLN[t]}</button>
+            ))}
+          </div>
+
+          {R&&(
+            <div className="anim" key={tab}>
+
+              {/* OVERVIEW */}
+              {tab==="overview"&&(
+                <div style={{display:"flex",flexDirection:"column",gap:12}}>
+                  <Panel top="var(--go2)">
+                    <PH label="Sources & Uses — CFDF Basis" />
+                    <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:18}}>
+                      <div>
+                        <div style={{fontSize:9,fontWeight:700,color:"var(--t4)",textTransform:"uppercase",letterSpacing:".08em",marginBottom:8}}>Sources</div>
+                        <Bar label="Term Loan A" val={R.tla0} maxV={R.totUses} color="linear-gradient(90deg,var(--rd),var(--rd2))" amt={fmtV(R.tla0)} />
+                        <Bar label="Term Loan B" val={R.tlb0} maxV={R.totUses} color="linear-gradient(90deg,#7a1c1c,var(--rd))" amt={fmtV(R.tlb0)} />
+                        {R.mez0>0&&<Bar label="Mezzanine" val={R.mez0} maxV={R.totUses} color="linear-gradient(90deg,var(--pk),var(--pk2))" amt={fmtV(R.mez0)} />}
+                        <Bar label="Sponsor Equity" val={R.sponEq} maxV={R.totUses} color="linear-gradient(90deg,var(--ac),var(--ac2))" amt={fmtV(R.sponEq)} />
+                        {R.coEq>0&&<Bar label="Co-Invest" val={R.coEq} maxV={R.totUses} color="linear-gradient(90deg,var(--tl),var(--tl2))" amt={fmtV(R.coEq)} />}
+                        {R.mgmtEq>0&&<Bar label="Mgmt Rollover" val={R.mgmtEq} maxV={R.totUses} color="linear-gradient(90deg,var(--pu),var(--pu2))" amt={`${fmtV(R.mgmtEq)} ↩`} />}
+                        <Sep />
+                        <Bar label="Total" val={R.totUses} maxV={R.totUses} color="linear-gradient(90deg,var(--go),var(--go2))" amt={fmtV(R.totUses)} />
+                      </div>
+                      <div>
+                        <div style={{fontSize:9,fontWeight:700,color:"var(--t4)",textTransform:"uppercase",letterSpacing:".08em",marginBottom:8}}>Uses</div>
+                        <Bar label="Enterprise Value" val={R.entEV} maxV={R.totUses} color="linear-gradient(90deg,var(--gn),var(--gn2))" amt={fmtV(R.entEV)} />
+                        {R.existRefi>0&&<Bar label="Existing Debt Refi" val={R.existRefi} maxV={R.totUses} color="linear-gradient(90deg,var(--rd),var(--rd2))" amt={fmtV(R.existRefi)} />}
+                        {R.minCash>0&&<Bar label="Min. Cash" val={R.minCash} maxV={R.totUses} color="linear-gradient(90deg,var(--tl),var(--tl2))" amt={fmtV(R.minCash)} />}
+                        {Math.abs(R.nwcAdj)>0&&<Bar label="NWC Peg Adj." val={Math.abs(R.nwcAdj)} maxV={R.totUses} color="linear-gradient(90deg,var(--tl2),var(--tl3))" amt={fmtV(R.nwcAdj)} />}
+                        <Bar label="Financing Fees" val={R.finFee} maxV={R.totUses} color="linear-gradient(90deg,var(--am),var(--am2))" amt={fmtV(R.finFee)} />
+                        <Bar label="Advisory Fees" val={R.advFee} maxV={R.totUses} color="linear-gradient(90deg,var(--am2),var(--am3))" amt={fmtV(R.advFee)} />
+                        <Sep />
+                        <Bar label="Total" val={R.totUses} maxV={R.totUses} color="linear-gradient(90deg,var(--go),var(--go2))" amt={fmtV(R.totUses)} />
+                      </div>
+                    </div>
+                  </Panel>
+
+                  <Panel top="var(--ac)">
+                    <PH label="Capital Structure — Entry vs Exit" />
+                    <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:18}}>
+                      <div>
+                        <div style={{fontSize:9,fontWeight:700,color:"var(--t4)",textTransform:"uppercase",letterSpacing:".08em",marginBottom:8}}>At Entry</div>
+                        <Bar label="TLA" val={R.tla0} maxV={R.entEV} color="linear-gradient(90deg,var(--rd),var(--rd2))" amt={fmtV(R.tla0)} />
+                        <Bar label="TLB" val={R.tlb0} maxV={R.entEV} color="linear-gradient(90deg,#7a1c1c,var(--rd))" amt={fmtV(R.tlb0)} />
+                        {R.mez0>0&&<Bar label="Mez" val={R.mez0} maxV={R.entEV} color="linear-gradient(90deg,var(--pk),var(--pk2))" amt={fmtV(R.mez0)} />}
+                        <Bar label="Equity" val={R.totEq} maxV={R.entEV} color="linear-gradient(90deg,var(--ac),var(--ac2))" amt={fmtV(R.totEq)} />
+                      </div>
+                      <div>
+                        <div style={{fontSize:9,fontWeight:700,color:"var(--t4)",textTransform:"uppercase",letterSpacing:".08em",marginBottom:8}}>At Exit</div>
+                        {(()=>{const ly=R.years[R.years.length-1];const mx=Math.max(R.entEV,R.exEV);return(<>
+                          <Bar label="TLA" val={ly.tla} maxV={mx} color="linear-gradient(90deg,var(--rd),var(--rd2))" amt={fmtV(ly.tla)} />
+                          <Bar label="TLB" val={ly.tlb} maxV={mx} color="linear-gradient(90deg,#7a1c1c,var(--rd))" amt={fmtV(ly.tlb)} />
+                          {mezDebtPct>0&&<Bar label="Mez" val={ly.mez} maxV={mx} color="linear-gradient(90deg,var(--pk),var(--pk2))" amt={fmtV(ly.mez)} />}
+                          {ly.revolver>0&&<Bar label="Revolver" val={ly.revolver} maxV={mx} color="linear-gradient(90deg,var(--tl),var(--tl2))" amt={fmtV(ly.revolver)} />}
+                          <Bar label="Equity" val={R.exEq} maxV={mx} color="linear-gradient(90deg,var(--gn),var(--gn2))" amt={fmtV(R.exEq)} />
+                        </>);})()}
+                      </div>
+                    </div>
+                  </Panel>
+
+                  <Panel top="var(--tl2)">
+                    <PH label="Key Metrics" />
+                    <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:8}}>
+                      <Chip label="Entry Lev." val={`${R.entLev.toFixed(1)}x`} c={R.entLev>6?"var(--rd3)":R.entLev>4?"var(--am2)":"var(--gn2)"} />
+                      <Chip label="Exit Lev." val={`${R.exLev.toFixed(1)}x`} c={R.exLev>4?"var(--am2)":"var(--gn2)"} />
+                      <Chip label="Entry ICR" val={`${R.entICR>99?"N/A":R.entICR.toFixed(1)}x`} c={R.entICR<2?"var(--rd3)":R.entICR<3?"var(--am2)":"var(--gn2)"} />
+                      <Chip label="TVPI" val={X(R.tvpi)} c="var(--pu2)" />
+                      <Chip label="DPI" val={X(R.dpi)} c="var(--tl3)" />
+                    </div>
+                    <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+                      <Chip label="Tax Shield" val={fmtV(R.cumTS)} c="var(--tl2)" />
+                      <Chip label="Debt Paydown" val={fmtV(R.totDebt0-R.exDebt)} c="var(--gn2)" />
+                      <Chip label="GP Carry" val={fmtV(R.gpCarry)} c="var(--go2)" />
+                      <Chip label="vs Hurdle" val={`${R.vsHurdle>=0?"+":""}${R.vsHurdle.toFixed(1)}pp`} c={R.vsHurdle>=5?"var(--gn2)":R.vsHurdle>=0?"var(--am2)":"var(--rd3)"} />
+                    </div>
+                  </Panel>
+                </div>
+              )}
+
+              {/* P&L / FCFE */}
+              {tab==="cashflows"&&(
+                <Panel top="var(--gn2)" style={{overflowX:"auto"}}>
+                  <PH label="Three-Statement P&L → FCFE" />
+                  <table>
+                    <thead><tr>
+                      {["Year","Revenue","EBITDA","EBITDA Mgn","D&A","PPA","EBIT","Interest","EBT","Taxes","Tax Shield","Net Inc.","Maint Cx","NWC Δ","FCFE","FCF Yield"].map((h,i)=><TH key={h} ch={h} first={i===0} />)}
+                    </tr></thead>
+                    <tbody>
+                      <tr style={{background:"var(--bg3)"}}>
+                        <TD ch="Entry" first c="var(--t3)" />
+                        <TD ch={fmtV(R.entRev)} c="var(--t2)" />
+                        <TD ch={fmtV(R.entEBITDA)} b c="var(--t)" />
+                        <TD ch={R.entRev>0?P(R.entEBITDA/R.entRev*100):"—"} c="var(--t3)" />
+                        {Array(12).fill(null).map((_,i)=><TD key={i} ch="—" c="var(--t4)" />)}
+                      </tr>
+                      {R.years.map(yr=>(
+                        <tr key={yr.y} style={{background:yr.y%2===0?"var(--bg2)":"transparent"}}>
+                          <TD ch={`Yr ${yr.y}`} first b c="var(--go2)" />
+                          <TD ch={fmtV(yr.curRev)} c="var(--t2)" />
+                          <TD ch={fmtV(yr.curEBITDA)} b c="var(--t)" />
+                          <TD ch={yr.curRev>0?P(yr.curEBITDA/yr.curRev*100):"—"} c="var(--t3)" />
+                          <TD ch={fmtV(yr.da)} c="var(--t3)" />
+                          <TD ch={yr.ppaY>0?fmtV(yr.ppaY):"—"} c="var(--tl3)" />
+                          <TD ch={fmtV(yr.ebit)} c="var(--t2)" />
+                          <TD ch={fmtV(yr.totInt)} c="var(--am2)" />
+                          <TD ch={fmtV(yr.ebit-yr.totInt)} c={yr.ebit-yr.totInt>0?"var(--gn2)":"var(--rd3)"} />
+                          <TD ch={fmtV(yr.taxes)} c="var(--rd3)" />
+                          <TD ch={fmtV(yr.ts)} c="var(--tl2)" />
+                          <TD ch={fmtV(yr.ni)} c={yr.ni>0?"var(--gn3)":"var(--rd3)"} />
+                          <TD ch={fmtV(yr.mCx)} c="var(--am3)" />
+                          <TD ch={fmtV(yr.nwcAbs)} c="var(--pu3)" />
+                          <TD ch={fmtV(yr.fcfe)} b c={yr.fcfe>0?"var(--gn2)":"var(--rd3)"} />
+                          <TD ch={yr.curRev>0?P(yr.fcfe/yr.curRev*100):"—"} c="var(--t3)" />
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <div style={{marginTop:9,fontSize:9,color:"var(--t4)",lineHeight:1.6}}>
+                    FCFE = EBITDA − Interest − Taxes − Maint. CapEx − NWC Δ · Tax Shield = (Interest + PPA + Fin.Fee Amort) × τ · Circular: <span style={{color:circularity?"var(--gn2)":"var(--rd2)",fontWeight:600}}>{circularity?"ON":"OFF"}</span>
+                  </div>
+                </Panel>
+              )}
+
+              {/* DEBT SCHEDULE */}
+              {tab==="debt"&&(
+                <Panel top="var(--rd2)" style={{overflowX:"auto"}}>
+                  <PH label="Multi-Tranche Debt Waterfall" />
+                  <table>
+                    <thead><tr>
+                      {["Year","Beg TLA","Beg TLB","Beg Mez","TLA Int","TLB Int","Mez Int","FCFE","Mand Amort","TLA Sweep","TLB Sweep","Div Recap","End TLA","End TLB","End Mez","Rev Bal","Lev (x)","ICR (x)","DSCR","Status"].map((h,i)=><TH key={h} ch={h} first={i===0} />)}
+                    </tr></thead>
+                    <tbody>
+                      <tr style={{background:"var(--bg3)"}}>
+                        <TD ch="Entry" first c="var(--t3)" />
+                        <TD ch={fmtV(R.tla0)} b c="var(--rd3)" />
+                        <TD ch={fmtV(R.tlb0)} b c="var(--rd2)" />
+                        <TD ch={fmtV(R.mez0)} b c="var(--pk2)" />
+                        {Array(16).fill(null).map((_,i)=><TD key={i} ch="—" c="var(--t4)" />)}
+                      </tr>
+                      {R.years.map((yr,idx)=>{
+                        const pv=idx===0?{tla:R.tla0,tlb:R.tlb0,mez:R.mez0,revolver:0}:R.years[idx-1];
+                        return(
+                          <tr key={yr.y} style={{background:yr.cov?"#2a040420":yr.y%2===0?"var(--bg2)":"transparent"}}>
+                            <TD ch={`Yr ${yr.y}`} first b c="var(--go2)" />
+                            <TD ch={fmtV(pv.tla)} c="var(--rd3)" />
+                            <TD ch={fmtV(pv.tlb)} c="var(--rd2)" />
+                            <TD ch={fmtV(pv.mez)} c="var(--pk2)" />
+                            <TD ch={fmtV(yr.iT)} c="var(--am2)" />
+                            <TD ch={fmtV(yr.iB)} c="var(--am3)" />
+                            <TD ch={yr.iMC>0?fmtV(yr.iMC):"—"} c="var(--pk2)" />
+                            <TD ch={fmtV(yr.fcfePre)} b c={yr.fcfePre>0?"var(--gn2)":"var(--rd3)"} />
+                            <TD ch={fmtV(yr.mandT)} c="var(--ac2)" />
+                            <TD ch={fmtV(yr.tlaSw)} c="var(--ac3)" />
+                            <TD ch={fmtV(yr.tlbSw)} c="var(--pu3)" />
+                            <TD ch={yr.divR>0?fmtV(yr.divR):"—"} c="var(--go2)" />
+                            <TD ch={fmtV(yr.tla)} b c="var(--rd3)" />
+                            <TD ch={fmtV(yr.tlb)} b c="var(--rd2)" />
+                            <TD ch={fmtV(yr.mez)} b c="var(--pk2)" />
+                            <TD ch={yr.revolver>0?fmtV(yr.revolver):"—"} c="var(--tl2)" />
+                            <TD ch={yr.lev>99?"N/A":yr.lev.toFixed(2)+"x"} c={yr.covL?"var(--rd3)":yr.lev>covenantMaxLev*0.85?"var(--am2)":"var(--gn2)"} red={yr.covL} />
+                            <TD ch={yr.icr>99?"N/A":yr.icr.toFixed(2)+"x"} c={yr.covI?"var(--rd3)":yr.icr<covenantMinICR*1.2?"var(--am2)":"var(--gn2)"} red={yr.covI} />
+                            <TD ch={yr.dscr>99?"N/A":yr.dscr.toFixed(2)+"x"} c={yr.dscr<1.5?"var(--am2)":"var(--gn2)"} />
+                            <TD ch={yr.cov?"⚠ Breach":"✓ Clear"} b={yr.cov} c={yr.cov?"var(--rd3)":"var(--gn2)"} />
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                  <div style={{marginTop:9,fontSize:9,color:"var(--t4)",lineHeight:1.6}}>
+                    Waterfall: Revolver repay → Mandatory TLA amort ({tlaAmortPct}%/yr) → Div Recap → TLA Cash Sweep → TLB Cash Sweep
+                  </div>
+                </Panel>
+              )}
+
+              {/* SENSITIVITY */}
+              {tab==="sensitivity"&&(
+                <div style={{display:"flex",flexDirection:"column",gap:12}}>
+                  <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:8}}>
+                    <Tog opts={[{l:"Gross IRR",v:"irr"},{l:"MOIC",v:"moic"}]} val={sensM} set={setSensM} />
+                    <div style={{display:"flex",gap:7,alignItems:"center",flexWrap:"wrap"}}>
+                      {(sensM==="irr"
+                        ?[["≥35%","#22e87a","#012010"],["28–35%","#3dd68c","#022814"],["22–28%","#6ee7b0","#053210"],["18–22%","#a3e635","#192808"],["14–18%","#fbbf24","#281c04"],["<14%","#ef4444","#1e0404"]]
+                        :[["≥4x","#22e87a","#012010"],["3–4x","#6ee7b0","#053210"],["2.5–3x","#a3e635","#192808"],["2–2.5x","#fbbf24","#281c04"],["<2x","#ef4444","#1e0404"]]
+                      ).map(([l,tc,bg])=>(
+                        <span key={l} style={{display:"flex",alignItems:"center",gap:3,fontSize:9}}>
+                          <span style={{width:20,height:11,borderRadius:3,background:bg,border:`1px solid ${tc}55`,display:"inline-block"}} />
+                          <span style={{color:"var(--t3)"}}>{l}</span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <Panel top="var(--ac)">
+                    <PH label={`Entry × Exit Multiple — ${sensM==="irr"?"Gross IRR":"MOIC"}`} />
+                    <HMap grid={sg1} rows={entR} cols={exR} metric={sensM} baseR={bER} baseC={bXR} />
+                    <div style={{marginTop:6,fontSize:8.5,color:"var(--t4)"}}>Highlighted = base case · All other inputs constant</div>
+                  </Panel>
+                  <Panel top="var(--gn2)">
+                    <PH label={`EBITDA Growth (Y3+) × Hold Period — ${sensM==="irr"?"Gross IRR":"MOIC"}`} />
+                    <HMap grid={sg2} rows={grR} cols={hlR} metric={sensM} baseR={bGR} baseC={bHR} />
+                  </Panel>
+                </div>
+              )}
+
+              {/* VALUE BRIDGE */}
+              {tab==="bridge"&&(
+                <div style={{display:"flex",flexDirection:"column",gap:12}}>
+                  <Panel top="var(--go2)">
+                    <PH label="Value Creation Bridge — Sponsor Equity Waterfall" />
+                    {(()=>{
+                      const items=[
+                        {l:"Entry Equity Invested",v:R.sponEq,   bg:"linear-gradient(90deg,var(--ac),var(--ac2))"},
+                        {l:"EBITDA Growth",         v:R.egVal,    bg:"linear-gradient(90deg,var(--gn),var(--gn2))"},
+                        {l:"Multiple Expansion",    v:R.meVal,    bg:R.meVal>=0?"linear-gradient(90deg,var(--ac),var(--ac2))":"linear-gradient(90deg,var(--rd),var(--rd2))"},
+                        {l:"Debt Paydown",           v:R.dpVal,    bg:"linear-gradient(90deg,var(--pu),var(--pu2))"},
+                        {l:"Tax Shield (all)",       v:R.tsVal,    bg:"linear-gradient(90deg,var(--tl),var(--tl2))"},
+                        {l:"Dividend Recap",         v:R.totDiv,   bg:"linear-gradient(90deg,var(--go),var(--go2))"},
+                        {l:"Fees & Friction",        v:R.fric,     bg:"linear-gradient(90deg,var(--rd),var(--rd2))"},
+                        {l:"GP Carry (drag)",        v:-R.gpCarry, bg:"linear-gradient(90deg,var(--am),var(--am2))"},
+                      ];
+                      const mx=Math.max(...items.map(x=>Math.abs(x.v||0)),R.sponGross);
+                      return(
+                        <div>
+                          {items.map(it=><Bar key={it.l} label={it.l} val={it.v} maxV={mx} color={it.bg} amt={`${it.v>=0?"+":""}${fmtV(it.v)}`} neg={it.v<0} lw={120} />)}
+                          <Sep />
+                          <Bar label="Gross Exit Equity" val={R.sponGross} maxV={mx} color="linear-gradient(90deg,var(--ac),var(--ac2))" amt={fmtV(R.sponGross)} lw={120} />
+                          <Bar label="Net Exit (LP)"     val={R.sponNet}   maxV={mx} color="linear-gradient(90deg,var(--go),var(--go2))" amt={fmtV(R.sponNet)} lw={120} />
+                        </div>
+                      );
+                    })()}
+                  </Panel>
+                  <Panel top="var(--pu2)">
+                    <PH label="Return Attribution (% of Value Created)" />
+                    {(()=>{
+                      const drv=[
+                        {l:"EBITDA Growth",  v:R.egVal, c:"var(--gn2)"},
+                        {l:"Multiple Expan.",v:R.meVal, c:"var(--ac2)"},
+                        {l:"Debt Paydown",   v:R.dpVal, c:"var(--pu2)"},
+                        {l:"Tax Shield",     v:R.tsVal, c:"var(--tl2)"},
+                        {l:"Div. Recap",     v:R.totDiv,c:"var(--go2)"},
+                      ].filter(x=>x.v>0);
+                      const gross=drv.reduce((a,x)=>a+x.v,0);
+                      if(gross<=0)return <div style={{color:"var(--t4)",fontSize:11}}>No positive value drivers to decompose.</div>;
+                      return(
+                        <div>
+                          {drv.map(a=>{
+                            const p=a.v/gross*100;
+                            return(
+                              <div key={a.l} style={{marginBottom:10}}>
+                                <div style={{display:"flex",justifyContent:"space-between",marginBottom:3}}>
+                                  <span style={{fontSize:11,color:"var(--t2)"}}>{a.l}</span>
+                                  <div style={{display:"flex",alignItems:"center",gap:10}}>
+                                    <span style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:9.5,color:"var(--t4)"}}>{fmtV(a.v)}</span>
+                                    <span style={{fontFamily:"'IBM Plex Mono',monospace",fontSize:12,color:a.c,fontWeight:700,minWidth:38,textAlign:"right"}}>{p.toFixed(1)}%</span>
+                                  </div>
+                                </div>
+                                <div style={{height:5,background:"var(--bg4)",borderRadius:3,overflow:"hidden"}}>
+                                  <div style={{width:`${p}%`,height:"100%",background:a.c,borderRadius:3,opacity:.85,transition:"width .5s"}} />
+                                </div>
+                              </div>
+                            );
+                          })}
+                          <div style={{marginTop:11,background:"var(--bg3)",borderRadius:7,padding:"9px 12px",fontSize:9.5,color:"var(--t3)",lineHeight:1.7}}>
+                            {fmtV(R.sponEq)} in → {fmtV(R.sponGross)} gross / {fmtV(R.sponNet)} net (after {fmtV(R.gpCarry)} carry) + {fmtV(R.totDiv)} recap · Friction: {fmtV(Math.abs(R.fric))} · Mgmt dilution: {mgmtOptionPct}% ({fmtV(R.mgmtDil)})
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </Panel>
+                </div>
+              )}
+
+              {/* STRESS & COVENANT */}
+              {tab==="stress"&&(
+                <div style={{display:"flex",flexDirection:"column",gap:12}}>
+                  <Panel top="var(--rd2)">
+                    <PH label="Covenant Compliance — Year by Year" />
+                    <div style={{overflowX:"auto"}}>
+                      <table>
+                        <thead><tr>
+                          {["Year","Net Lev","Limit","Lev OK?","ICR","Limit","ICR OK?","DSCR","Revolver","Status"].map((h,i)=><TH key={h} ch={h} first={i===0} />)}
+                        </tr></thead>
+                        <tbody>
+                          {R.years.map(yr=>(
+                            <tr key={yr.y} style={{background:yr.cov?"#2a040428":yr.y%2===0?"var(--bg2)":"transparent"}}>
+                              <TD ch={`Yr ${yr.y}`} first b c="var(--go2)" />
+                              <TD ch={yr.lev>99?"N/A":yr.lev.toFixed(2)+"x"} c={yr.covL?"var(--rd3)":yr.lev>covenantMaxLev*0.85?"var(--am2)":"var(--gn2)"} red={yr.covL} />
+                              <TD ch={`≤${covenantMaxLev}x`} c="var(--t4)" />
+                              <TD ch={yr.covL?"✗ Breach":"✓ OK"} b={yr.covL} c={yr.covL?"var(--rd3)":"var(--gn2)"} />
+                              <TD ch={yr.icr>99?"N/A":yr.icr.toFixed(2)+"x"} c={yr.covI?"var(--rd3)":yr.icr<covenantMinICR*1.2?"var(--am2)":"var(--gn2)"} red={yr.covI} />
+                              <TD ch={`≥${covenantMinICR}x`} c="var(--t4)" />
+                              <TD ch={yr.covI?"✗ Breach":"✓ OK"} b={yr.covI} c={yr.covI?"var(--rd3)":"var(--gn2)"} />
+                              <TD ch={yr.dscr>99?"N/A":yr.dscr.toFixed(2)+"x"} c={yr.dscr<1.5?"var(--am2)":"var(--gn2)"} />
+                              <TD ch={yr.revolver>0?fmtV(yr.revolver):"—"} c={yr.revolver>0?"var(--tl2)":"var(--t4)"} />
+                              <TD ch={yr.cov?"⚠ BREACH":"✓ CLEAR"} b={yr.cov} c={yr.cov?"var(--rd3)":"var(--gn2)"} />
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    {R.anyCov&&<div style={{marginTop:9,background:"#2a040420",border:"1px solid var(--rd2)44",borderRadius:6,padding:"9px 11px",fontSize:10,color:"var(--t2)",lineHeight:1.7}}><strong style={{color:"var(--rd3)"}}>⚠ Breach Yr {R.covBreaches.join(", ")}</strong> — Triggers waiver/amendment. May impose pricing step-up (+50–100bps) or cash dominion. Reduce leverage or improve EBITDA.</div>}
+                  </Panel>
+
+                  <Panel top="var(--am2)">
+                    <PH label="Stress Test — EBITDA Growth × Exit Multiple" />
+                    {(()=>{
+                      const gVals=[-20,-10,0,5,10,15,20];
+                      const mVals=[6,7,8,9,10,11,12];
+                      return(
+                        <div style={{overflowX:"auto"}}>
+                          <table style={{borderCollapse:"separate",borderSpacing:2,fontFamily:"'IBM Plex Mono',monospace"}}>
+                            <thead><tr>
+                              <th style={{padding:"4px 8px",fontSize:8.5,color:"var(--t4)",background:"transparent",textAlign:"center",whiteSpace:"nowrap"}}>Growth ↓ / Exit →</th>
+                              {mVals.map((m,j)=><th key={j} style={{padding:"4px 7px",fontSize:10,color:m===exitMultiple?"var(--ac2)":"var(--t3)",textAlign:"center",fontWeight:m===exitMultiple?700:400,background:"transparent",whiteSpace:"nowrap"}}>{m.toFixed(1)}x</th>)}
+                            </tr></thead>
+                            <tbody>{gVals.map((g,i)=>(
+                              <tr key={i}>
+                                <td style={{padding:"4px 8px",fontFamily:"'IBM Plex Mono',monospace",fontSize:10,color:g===ebitdaGrowthStd?"var(--ac2)":"var(--t3)",textAlign:"center",fontWeight:g===ebitdaGrowthStd?700:400,whiteSpace:"nowrap"}}>{g>0?"+":""}{g}%</td>
+                                {mVals.map((m,j)=>{
+                                  const r=computeLBO({...params,ebitdaGrowthY1:g,ebitdaGrowthY2:g,ebitdaGrowthStd:g,exitMultiple:m});
+                                  const cl=irrCl(r?.grossIRR);
+                                  const isB=g===ebitdaGrowthStd&&m===exitMultiple;
+                                  return <td key={j} style={{padding:"7px 7px",textAlign:"center",fontFamily:"'IBM Plex Mono',monospace",fontSize:11,fontWeight:isB?800:500,color:cl.tc,background:cl.bg,borderRadius:4,border:isB?"2px solid var(--ac2)":"1px solid transparent",whiteSpace:"nowrap",minWidth:54}}>{r?P(r.grossIRR):"—"}</td>;
+                                })}
+                              </tr>
+                            ))}</tbody>
+                          </table>
+                        </div>
+                      );
+                    })()}
+                  </Panel>
+                </div>
+              )}
+
+            </div>
+          )}
+
+          {!R&&(
+            <Panel top="var(--rd2)">
+              <div style={{textAlign:"center",padding:"28px 0"}}>
+                <div style={{fontSize:14,fontWeight:700,color:"var(--rd2)",marginBottom:8}}>Invalid Deal Structure</div>
+                <div style={{fontSize:11,color:"var(--t4)"}}>Sponsor equity ≤ 0. Reduce leverage, fees, or option pool.</div>
+              </div>
+            </Panel>
+          )}
+
+          {/* Footer */}
+          <div style={{textAlign:"center",paddingTop:10,borderTop:"1px solid var(--bd)"}}>
+            <div style={{fontSize:11,color:"var(--t3)",fontWeight:500}}>Built by <span style={{color:"var(--t)",fontWeight:700}}>Aarav Jain</span></div>
+            <div style={{fontSize:8.5,color:"var(--t4)",marginTop:3}}>Institutional LBO Returns Analyser v3.1 · For illustrative purposes only · Not investment advice</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
